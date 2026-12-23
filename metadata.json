@@ -1,0 +1,6 @@
+{
+  "name": "Atlas Buddy",
+  "description": "A professional laptop assistant workspace featuring voice command setup, smart text commands, natural voice generation, and creative imagination concept studio.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
