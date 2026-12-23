@@ -171,6 +171,19 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY) });
 });
 
+app.get('/api/live/status', (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    hasKey: Boolean(process.env.GEMINI_API_KEY),
+    wsPath: '/api/live',
+    fallbackEndpoints: {
+      transcribe: '/api/transcribe',
+      command: '/api/command',
+      tts: '/api/tts/single',
+    },
+  });
+});
+
 app.get('/api/live/voices', async (_req: Request, res: Response) => {
   const defaultList = [
     { id: 'Zephyr', display_name: 'Zephyr', description: 'Crisp, agile companion voice' },
@@ -593,7 +606,11 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req: Request, res: Response) => {
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API route not found.' });
+        return;
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
@@ -601,8 +618,13 @@ async function startServer() {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
 
+  wss.on('error', (err) => {
+    console.error('Live WebSocketServer error:', err);
+  });
+
   server.on('upgrade', (request, socket, head) => {
-    const urlPath = (request.url || '').split('?')[0];
+    const rawUrl = (request.url || '').split('?')[0];
+    const urlPath = rawUrl.length > 1 ? rawUrl.replace(/\/+$/, '') : rawUrl;
     if (urlPath === '/api/live') {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
@@ -613,16 +635,45 @@ async function startServer() {
   wss.on('connection', (clientWs: WebSocket) => {
     let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
     let isClosing = false;
+    let isLiveSent = false;
+    let isAlive = true;
+
+    const pingInterval = setInterval(() => {
+      if (clientWs.readyState !== 1) return;
+      if (!isAlive) {
+        try {
+          clientWs.terminate();
+        } catch {
+          // ignore terminate errors
+        }
+        return;
+      }
+      isAlive = false;
+      try {
+        clientWs.ping();
+      } catch {
+        // ignore ping errors
+      }
+    }, 20000);
+
+    clientWs.on('pong', () => {
+      isAlive = true;
+    });
 
     const sendSafe = (payload: Record<string, unknown>) => {
       if (clientWs.readyState === 1 /* OPEN */) {
-        clientWs.send(JSON.stringify(payload));
+        try {
+          clientWs.send(JSON.stringify(payload));
+        } catch {
+          // ignore write errors on closing sockets
+        }
       }
     };
 
     const closeSession = () => {
       if (isClosing) return;
       isClosing = true;
+      clearInterval(pingInterval);
       if (session) {
         try {
           session.close();
@@ -701,24 +752,27 @@ async function startServer() {
 
         sendSafe({ type: 'status', status: 'connecting' });
 
-        try {
+        const connectLive = async (selectedVoice: string, includeTools: boolean) => {
           const activeSession = await liveAi.live.connect({
             model: 'gemini-4-live',
             config: {
               responseModalities: [Modality.AUDIO],
               speechConfig: {
                 voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName },
+                  prebuiltVoiceConfig: { voiceName: selectedVoice },
                 },
               },
               inputAudioTranscription: {},
               outputAudioTranscription: {},
               systemInstruction,
-              tools: [{ functionDeclarations: LIVE_WORKSPACE_TOOLS }],
+              ...(includeTools ? { tools: [{ functionDeclarations: LIVE_WORKSPACE_TOOLS }] } : {}),
             },
             callbacks: {
               onopen: () => {
-                sendSafe({ type: 'status', status: 'live', voice: voiceName });
+                if (!isLiveSent) {
+                  isLiveSent = true;
+                  sendSafe({ type: 'status', status: 'live', voice: selectedVoice });
+                }
               },
               onmessage: (message: LiveServerMessage) => {
                 const content = message.serverContent;
@@ -766,10 +820,12 @@ async function startServer() {
                 }
               },
               onerror: (event: { message?: string }) => {
-                sendSafe({
-                  type: 'error',
-                  error: event?.message || 'Live voice connection encountered an error.',
-                });
+                if (!isClosing) {
+                  sendSafe({
+                    type: 'error',
+                    error: event?.message || 'Live voice connection encountered an error.',
+                  });
+                }
               },
               onclose: (event: { reason?: string; code?: number }) => {
                 if (!isClosing) {
@@ -782,13 +838,34 @@ async function startServer() {
               },
             },
           });
+          return activeSession;
+        };
+
+        try {
+          let activeVoice = voiceName;
+          let activeSession: Awaited<ReturnType<typeof liveAi.live.connect>>;
+          try {
+            activeSession = await connectLive(voiceName, true);
+          } catch (primaryErr) {
+            console.warn('Primary Gemini Live connect failed, retrying with safe defaults:', primaryErr);
+            activeVoice = 'Charon';
+            isLiveSent = false;
+            activeSession = await connectLive(activeVoice, false);
+            sendSafe({
+              type: 'notice',
+              message: `Connected using fallback voice ${activeVoice}.`,
+            });
+          }
 
           if (isClosing) {
             activeSession.close();
             return;
           }
           session = activeSession;
-          sendSafe({ type: 'status', status: 'live', voice: voiceName });
+          if (!isLiveSent) {
+            isLiveSent = true;
+            sendSafe({ type: 'status', status: 'live', voice: activeVoice });
+          }
         } catch (err) {
           const info = extractErrorMessage(err);
           console.error('Error connecting to Gemini Live:', err);

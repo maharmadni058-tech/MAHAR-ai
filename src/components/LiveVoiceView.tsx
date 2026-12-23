@@ -145,6 +145,8 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
       : live.status === 'live'
       ? live.isMuted
         ? `Muted · ${formatTimer(live.callSeconds)}`
+        : live.isThinking
+        ? `Thinking · ${formatTimer(live.callSeconds)}`
         : live.isModelSpeaking
         ? `${settings.buddyName} Speaking · ${formatTimer(live.callSeconds)}`
         : `Listening Live · ${formatTimer(live.callSeconds)}`
@@ -165,6 +167,10 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
             <span>Voice: {settings.liveVoice}</span>
             <span aria-hidden="true">·</span>
             <span className="capitalize">{settings.liveLanguageMode === 'auto' ? 'Auto-Mirror Language' : settings.liveLanguageMode}</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-[var(--accent-text)] font-medium">
+              {live.callMode === 'turn' ? 'HTTPS Voice Call' : 'Live Stream'}
+            </span>
           </div>
 
           {/* Interactive Jarvis Arc-HUD Companion Emblem */}
@@ -294,6 +300,16 @@ export const LiveVoiceView: React.FC<LiveVoiceViewProps> = ({
                   {live.isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                   {live.isMuted ? 'Unmute Mic' : 'Mute Mic'}
                 </button>
+                {live.callMode === 'turn' && live.status === 'live' && !live.isMuted && !live.isModelSpeaking && !live.isThinking && (
+                  <button
+                    type="button"
+                    onClick={live.finishTurnNow}
+                    className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Send className="w-4 h-4" />
+                    Done Speaking
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={live.stopLive}
