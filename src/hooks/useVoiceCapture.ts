@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { blobToBase64 } from '../utils/audio';
+import { apiPostJson } from '../utils/api';
 
 interface UseVoiceCaptureOptions {
   useServerTranscribe: boolean;
@@ -162,6 +163,9 @@ export function useVoiceCapture({
               browserTranscriptRef.current = `${browserTranscriptRef.current} ${finalChunk}`.trim();
             }
           };
+          recognition.onerror = () => {
+            // Ignore browser SpeechRecognition network/service errors; MediaRecorder handles transcription
+          };
           recognition.start();
           recognitionRef.current = recognition;
         } catch {
@@ -210,21 +214,20 @@ export function useVoiceCapture({
         setIsTranscribing(true);
         try {
           const audioBase64 = await blobToBase64(blob);
-          const response = await fetch('/api/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ audioBase64, mimeType }),
-          });
-          const data = await response.json();
-          if (!response.ok) {
+          const result = await apiPostJson<{ transcript?: string }>(
+            '/api/transcribe',
+            { audioBase64, mimeType },
+            { timeoutMs: 45000, retries: 1 }
+          );
+          if (!result.ok) {
             if (fallbackBrowserText) {
               onTranscript(fallbackBrowserText);
             } else {
-              setError(data?.error || 'Could not transcribe audio.');
+              setError(result.error || 'Could not transcribe audio.');
             }
             return;
           }
-          const finalTranscript = String(data?.transcript || '').trim() || fallbackBrowserText;
+          const finalTranscript = String(result.data?.transcript || '').trim() || fallbackBrowserText;
           if (finalTranscript) {
             onTranscript(finalTranscript);
           } else {
@@ -234,7 +237,7 @@ export function useVoiceCapture({
           if (fallbackBrowserText) {
             onTranscript(fallbackBrowserText);
           } else {
-            setError('Network error while transcribing voice command.');
+            setError('Could not process recorded audio. Please try again.');
           }
         } finally {
           setIsTranscribing(false);

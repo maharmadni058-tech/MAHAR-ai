@@ -19,6 +19,7 @@ import {
   formatClockTime,
   slugifyFilename,
 } from '../utils/audio';
+import { apiPostJson } from '../utils/api';
 
 interface VoiceStudioViewProps {
   settings: BuddySettings;
@@ -97,22 +98,24 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     setIsGenerating(true);
     setError(null);
     try {
-      const response = await fetch('/api/tts/single', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const result = await apiPostJson<{ audioBase64?: string; mimeType?: string }>(
+        '/api/tts/single',
+        {
           text: singleText.trim(),
           voice: selectedVoice,
           language: selectedLanguage,
           style: deliveryStyle,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setError(data?.error || 'Voice generation failed.');
+        },
+        { timeoutMs: 75000, retries: 1 }
+      );
+      if (!result.ok || !result.data?.audioBase64) {
+        setError(result.error || 'Voice generation failed.');
         return;
       }
-      const audioDataUrl = buildAudioDataUrl(data.audioBase64, data.mimeType || 'audio/wav');
+      const audioDataUrl = buildAudioDataUrl(
+        result.data.audioBase64,
+        result.data.mimeType || 'audio/wav'
+      );
       const newClip: VoiceClip = {
         id: `clip-${Date.now()}`,
         label: singleText.trim().slice(0, 38) + (singleText.trim().length > 38 ? '...' : ''),
@@ -124,8 +127,6 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
       };
       onSaveClip(newClip);
       setActiveClip(newClip);
-    } catch {
-      setError('Network error while generating speech.');
     } finally {
       setIsGenerating(false);
     }
@@ -137,10 +138,9 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     setIsGenerating(true);
     setError(null);
     try {
-      const response = await fetch('/api/tts/dialogue', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const result = await apiPostJson<{ audioBase64?: string; mimeType?: string }>(
+        '/api/tts/dialogue',
+        {
           speakers: [
             { speaker: speakerOneName.trim() || 'Speaker 1', voice: speakerOneVoice },
             { speaker: speakerTwoName.trim() || 'Speaker 2', voice: speakerTwoVoice },
@@ -150,14 +150,17 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
             style: l.style,
             text: l.text,
           })),
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setError(data?.error || 'Dialogue generation failed.');
+        },
+        { timeoutMs: 75000, retries: 1 }
+      );
+      if (!result.ok || !result.data?.audioBase64) {
+        setError(result.error || 'Dialogue generation failed.');
         return;
       }
-      const audioDataUrl = buildAudioDataUrl(data.audioBase64, data.mimeType || 'audio/wav');
+      const audioDataUrl = buildAudioDataUrl(
+        result.data.audioBase64,
+        result.data.mimeType || 'audio/wav'
+      );
       const newClip: VoiceClip = {
         id: `clip-${Date.now()}`,
         label: `${speakerOneName} & ${speakerTwoName} Dialogue`,
@@ -169,8 +172,6 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
       };
       onSaveClip(newClip);
       setActiveClip(newClip);
-    } catch {
-      setError('Network error while generating dialogue audio.');
     } finally {
       setIsGenerating(false);
     }

@@ -30,6 +30,8 @@ interface CommandHubProps {
   externalTimerTrigger: { minutes: number; nonce: number } | null;
   isProcessing: boolean;
   isSpeaking: boolean;
+  error: string | null;
+  onClearError: () => void;
   lastReply: { title: string; text: string; intent: string; timestamp: number } | null;
   onDispatchCommand: (text: string, source: 'voice' | 'text', matchedRule?: VoiceCommandRule) => void;
   onSpeakText: (text: string) => void;
@@ -51,6 +53,8 @@ export const CommandHub: React.FC<CommandHubProps> = ({
   externalTimerTrigger,
   isProcessing,
   isSpeaking,
+  error,
+  onClearError,
   lastReply,
   onDispatchCommand,
   onSpeakText,
@@ -356,12 +360,15 @@ export const CommandHub: React.FC<CommandHubProps> = ({
             ))}
           </div>
 
-          {voice.error && (
+          {(voice.error || error) && (
             <div className="flex items-center justify-between gap-3 text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-lg px-3 py-2">
-              <span>{voice.error}</span>
+              <span>{voice.error || error}</span>
               <button
                 type="button"
-                onClick={voice.clearError}
+                onClick={() => {
+                  voice.clearError();
+                  onClearError();
+                }}
                 className="font-medium underline whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Dismiss

@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -16,9 +16,21 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT || 3000);
 
-app.use(express.json({ limit: '15mb' }));
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
+app.use(express.json({ limit: '25mb' }));
 
 // Shared server-side Gemini clients
 const ai = new GoogleGenAI({
@@ -591,6 +603,31 @@ app.post('/api/imagine', async (req: Request, res: Response) => {
     console.error('Error in /api/imagine:', err);
     res.status(info.status).json({ error: info.message });
   }
+});
+
+// Return JSON errors for unmatched /api/* routes (GET, POST, etc.) and middleware errors
+app.all('/api/*', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API route not found.' });
+});
+
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (!req.path.startsWith('/api/')) {
+    next(err);
+    return;
+  }
+  const e = err as { type?: string; status?: number; message?: string };
+  if (e?.type === 'entity.too.large' || e?.status === 413) {
+    res.status(413).json({ error: 'Uploaded audio or request payload is too large.' });
+    return;
+  }
+  if (e?.type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'Invalid JSON request payload.' });
+    return;
+  }
+  console.error('Unhandled /api error:', err);
+  res.status(typeof e?.status === 'number' && e.status >= 400 ? e.status : 500).json({
+    error: e?.message || 'Unexpected server error.',
+  });
 });
 
 async function startServer() {

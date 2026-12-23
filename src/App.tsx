@@ -24,6 +24,7 @@ import {
   type WorkspaceTab,
 } from './types';
 import { buildAudioDataUrl } from './utils/audio';
+import { apiPostJson } from './utils/api';
 import { playHudChime } from './utils/chimes';
 import { CommandHub } from './components/CommandHub';
 import { CommandPalette } from './components/CommandPalette';
@@ -197,30 +198,33 @@ export default function App() {
   }, []);
 
   const speakText = useCallback(
-    async (text: string) => {
+    async (text: string, silentOnError = false) => {
       const clean = text.trim();
       if (!clean) return;
       stopAudio();
       setIsSpeaking(true);
-      setCommandError(null);
+      if (!silentOnError) {
+        setCommandError(null);
+      }
       try {
-        const response = await fetch('/api/tts/single', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const result = await apiPostJson<{ audioBase64?: string; mimeType?: string }>(
+          '/api/tts/single',
+          {
             text: clean.slice(0, 1200),
             voice: settings.defaultVoice,
             language: settings.defaultLanguage,
             style: 'Clear, calm, helpful laptop assistant',
-          }),
-        });
-        const data = await response.json();
-        if (!response.ok) {
-          setCommandError(data?.error || 'Could not play spoken reply.');
+          },
+          { timeoutMs: 60000, retries: 1 }
+        );
+        if (!result.ok || !result.data?.audioBase64) {
+          if (!silentOnError) {
+            setCommandError(result.error || 'Could not play spoken reply.');
+          }
           setIsSpeaking(false);
           return;
         }
-        const url = buildAudioDataUrl(data.audioBase64, data.mimeType || 'audio/wav');
+        const url = buildAudioDataUrl(result.data.audioBase64, result.data.mimeType || 'audio/wav');
         const audio = new Audio(url);
         audioPlayerRef.current = audio;
         audio.onended = () => setIsSpeaking(false);
@@ -269,23 +273,28 @@ export default function App() {
           role: m.role,
           text: m.text,
         }));
-        const response = await fetch('/api/command', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const result = await apiPostJson<{
+          reply?: string;
+          title?: string;
+          intent?: ChatMessage['intent'];
+          actionPrompt?: string;
+        }>(
+          '/api/command',
+          {
             message: clean,
             history: recentHistory,
             buddyName: settings.buddyName,
             persona: settings.persona,
             responseStyle: settings.responseStyle,
             source,
-          }),
-        });
-        const data = await response.json();
-        if (!response.ok) {
-          setCommandError(data?.error || 'Could not process command.');
+          },
+          { timeoutMs: 45000, retries: 1 }
+        );
+        if (!result.ok || !result.data) {
+          setCommandError(result.error || 'Could not process command.');
           return;
         }
+        const data = result.data;
         const assistantMsg: ChatMessage = {
           id: `msg-a-${Date.now()}`,
           role: 'assistant',
@@ -299,10 +308,8 @@ export default function App() {
 
         const shouldSpeak = matchedRule ? matchedRule.autoSpeak : settings.autoSpeak;
         if (shouldSpeak && assistantMsg.text) {
-          speakText(assistantMsg.text);
+          speakText(assistantMsg.text, true);
         }
-      } catch {
-        setCommandError('Network error while contacting your assistant.');
       } finally {
         setIsProcessing(false);
       }
@@ -351,6 +358,11 @@ export default function App() {
               speakText(`Yes, I am listening.`);
             }
           }
+        }
+      };
+      rec.onerror = (ev: { error?: string }) => {
+        if (ev?.error === 'network' || ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+          active = false;
         }
       };
       rec.onend = () => {
@@ -567,6 +579,8 @@ export default function App() {
               externalTimerTrigger={externalTimerTrigger}
               isProcessing={isProcessing}
               isSpeaking={isSpeaking}
+              error={commandError}
+              onClearError={() => setCommandError(null)}
               lastReply={
                 lastAssistantMsg
                   ? {

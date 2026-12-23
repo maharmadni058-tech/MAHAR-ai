@@ -14,6 +14,7 @@ import {
   slugifyFilename,
   svgToDataUrl,
 } from '../utils/audio';
+import { apiPostJson } from '../utils/api';
 
 interface ImaginationStudioViewProps {
   prefilledPrompt: string;
@@ -85,21 +86,21 @@ export const ImaginationStudioView: React.FC<ImaginationStudioViewProps> = ({
     setIsGenerating(true);
     setError(null);
     try {
-      const response = await fetch('/api/imagine', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const result = await apiPostJson<Partial<ImaginationConcept>>(
+        '/api/imagine',
+        {
           prompt: prompt.trim(),
           style,
           mood,
           aspectRatio,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setError(data?.error || 'Could not generate visual concept.');
+        },
+        { timeoutMs: 75000, retries: 1 }
+      );
+      if (!result.ok || !result.data) {
+        setError(result.error || 'Could not generate visual concept.');
         return;
       }
+      const data = result.data;
       const nextConcept: ImaginationConcept = {
         id: `img-${Date.now()}`,
         prompt: prompt.trim(),
@@ -117,8 +118,6 @@ export const ImaginationStudioView: React.FC<ImaginationStudioViewProps> = ({
       };
       onSaveConcept(nextConcept);
       setActiveConcept(nextConcept);
-    } catch {
-      setError('Network error while generating your concept.');
     } finally {
       setIsGenerating(false);
     }

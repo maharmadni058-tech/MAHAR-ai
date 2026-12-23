@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type BuddySettings, type VoiceCommandRule } from '../types';
+import { apiPostJson } from '../utils/api';
 
 export type LiveConnectionState = 'idle' | 'connecting' | 'live' | 'error';
 export type LiveCallMode = 'realtime' | 'turn';
@@ -489,25 +490,30 @@ export function useLiveVoice({ settings, commands, onToolAction }: UseLiveVoiceO
         .slice(-8)
         .map((c) => ({ role: c.role, text: c.text }));
 
-      const cmdRes = await fetch('/api/command', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const cmdRes = await apiPostJson<{
+        reply?: string;
+        intent?: string;
+        actionPrompt?: string;
+      }>(
+        '/api/command',
+        {
           message: clean,
           history,
           buddyName: s.buddyName,
           persona: `${s.persona} ${langNote}`,
           responseStyle: s.responseStyle === 'detailed' ? 'balanced' : 'brief',
           source: 'voice',
-        }),
-      });
-      const cmdData = await cmdRes.json().catch(() => ({}));
+        },
+        { timeoutMs: 45000, retries: 1 }
+      );
+      const cmdData = cmdRes.data;
+      const replyText = cmdData?.reply;
       if (sessionIdRef.current !== activeSessionId) return;
-      if (!cmdRes.ok || typeof cmdData.reply !== 'string') {
-        throw new Error(cmdData.error || 'Could not generate a live reply.');
+      if (!cmdRes.ok || !cmdData || typeof replyText !== 'string') {
+        throw new Error(cmdRes.error || 'Could not generate a live reply.');
       }
 
-      appendCaption('assistant', cmdData.reply);
+      appendCaption('assistant', replyText);
 
       if (cmdData.intent === 'imagine' && cmdData.actionPrompt) {
         appendCaption('action', 'Opened Imagination Studio');
@@ -523,22 +529,21 @@ export function useLiveVoice({ settings, commands, onToolAction }: UseLiveVoiceO
         ? s.defaultVoice
         : 'Charon';
 
-      const ttsRes = await fetch('/api/tts/single', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: cmdData.reply,
+      const ttsRes = await apiPostJson<{ audioBase64?: string; mimeType?: string }>(
+        '/api/tts/single',
+        {
+          text: replyText,
           voice: preferredVoice,
           language: s.defaultLanguage || 'en-US',
           style: 'Natural warm conversational voice call',
-        }),
-      });
-      const ttsData = await ttsRes.json().catch(() => ({}));
+        },
+        { timeoutMs: 60000, retries: 1 }
+      );
       if (sessionIdRef.current !== activeSessionId) return;
 
-      if (ttsRes.ok && typeof ttsData.audioBase64 === 'string') {
-        const mime = typeof ttsData.mimeType === 'string' ? ttsData.mimeType : 'audio/wav';
-        await playFallbackAudioUrl(`data:${mime};base64,${ttsData.audioBase64}`, activeSessionId);
+      if (ttsRes.ok && typeof ttsRes.data?.audioBase64 === 'string') {
+        const mime = typeof ttsRes.data.mimeType === 'string' ? ttsRes.data.mimeType : 'audio/wav';
+        await playFallbackAudioUrl(`data:${mime};base64,${ttsRes.data.audioBase64}`, activeSessionId);
       }
     },
     [appendCaption, playFallbackAudioUrl]
@@ -613,20 +618,19 @@ export function useLiveVoice({ settings, commands, onToolAction }: UseLiveVoiceO
         setIsThinking(true);
         try {
           const audioBase64 = await blobToBase64(blob);
-          const transRes = await fetch('/api/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
+          const transRes = await apiPostJson<{ transcript?: string }>(
+            '/api/transcribe',
+            {
               audioBase64,
               mimeType: blob.type || 'audio/webm',
-            }),
-          });
-          const transData = await transRes.json().catch(() => ({}));
+            },
+            { timeoutMs: 45000, retries: 1 }
+          );
           if (sessionIdRef.current !== activeSessionId) return;
           if (!transRes.ok) {
-            throw new Error(transData.error || 'Could not transcribe spoken turn.');
+            throw new Error(transRes.error || 'Could not transcribe spoken turn.');
           }
-          const transcript = String(transData.transcript || '').trim();
+          const transcript = String(transRes.data?.transcript || '').trim();
           if (transcript) {
             await processTurnText(transcript, activeSessionId);
           }
